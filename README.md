@@ -1,73 +1,60 @@
 # cc2-te-ui
 
-A **100% local**, lightweight, Teenage Engineering (OP-1 Field / OP-XY inspired) touchscreen UI written in pure Rust for the **Elegoo Centauri Carbon 2 (CC2)** running **OpenCentauri COSMOS**.
+A Teenage Engineering-inspired touchscreen interface for the **Elegoo Centauri Carbon 2** running **OpenCentauri COSMOS**.
 
-- **Zero Wi-Fi dependency:** Runs natively on the printer's ARMv7 CPU and talks directly to local Moonraker (`127.0.0.1:80`).
-- **Tiny footprint:** Single `1.7 MB` statically linked `armv7-unknown-linux-musleabihf` binary (with embedded Inter fonts, zero runtime shared library dependencies) rendering directly to `/dev/fb0` (`532×300`, 32bpp) and reading `/dev/input/event0`.
-- **Live mechanical animations:** Rotating OP-1 tape-reel filament spools, animated curved PTFE filament flow pulses, gliding CoreXY toolhead with growing print layers, and 3-blade fan rotors spinning at live fan speed.
-- **Built-in desktop emulator:** Run and test the exact same `532×300` renderer on macOS/Linux against offline mock states or a live Moonraker host.
+Designed for the CC2's built-in display with pure black OLED contrast, quiet Swiss typography, and playful mechanical animations—spinning filament spools, live filament feed, gliding toolhead, and rotating fan blades. Runs entirely on the printer with no Wi-Fi required.
 
-## Screenshots (`532×300`)
-
-| Home (Printing) | Home (Idle) |
+| Printing | Idle |
 |---|---|
-| ![Home Printing](docs/01_home_printing.png) | ![Home Idle](docs/02_home_idle.png) |
+| ![Printing](docs/01_home_printing.png) | ![Idle](docs/02_home_idle.png) |
 
-| Temp & Fans Mixer | Canvas 4-Spool AFC Deck |
+| Temps & Fans | Canvas 4-Spool Deck |
 |---|---|
-| ![Temp Mixer](docs/03_temp_mixer.png) | ![Canvas AFC](docs/04_canvas_afc.png) |
+| ![Temps](docs/03_temp_mixer.png) | ![Canvas](docs/04_canvas_afc.png) |
 
-| Move & COSMOS Macros | Local G-codes & System |
+| Move & Macros | System |
 |---|---|
-| ![Move & Macros](docs/05_move_macros.png) | ![System](docs/07_sys_local.png) |
+| ![Move](docs/05_move_macros.png) | ![System](docs/07_sys_local.png) |
 
-## Screens & Features
+## What's Included
 
-- **`home`** — Animated spool + PTFE feed + gliding toolhead while printing; 3-trace thermal oscilloscope while idle; 4-channel OP-1 color-coded telemetry (`nozzle`, `bed`, `chamber`, `fan`); live `tune` overlay (`speed %`, `flow %`, `z offset`, `save z offset`, mid-print **`exclude object`**); 1-tap `firmware restart` recovery banner on Klipper shutdown/error.
-- **`temp`** — 4 OP-1 rotary dials (`nozzle`, `bed`, `part fan`, `exhaust`) with live spinning fan rotors, `all off`, `pla 210/60`, `petg 242/75`, and `aux 0 / 50 / 100`.
-- **`canvas`** — 4-lane AFC spool deck (`c1`–`c4`, `t0`–`t3`) with live filament colors, odometer, converging 4-way hub, tap-to-load, plus `retract`, `extrude`, `unload`, `cut`, and `clean noz`.
-- **`move`** — XY jog pad (`0.1 / 1 / 10 / 50 mm`), Z jog, live Z-offset, and COSMOS macros (`check cal`, `tram bed`, `move tray`, `z calibrate`, `exhaust open/close`, `motors off`).
-- **`files`** — Local `/user-resource/gcodes` browser with 2-step print confirmation.
-- **`sys`** — Screen brightness (`20–100%`), `firmware restart`, `restart klipper`, 1-tap **`switch to grumpyscreen`** rollback, and `reboot`.
+- **Live print view** — animated spool, toolhead, layer progress, ETA, pause/cancel, and a live tune overlay (speed, flow, Z-offset, and mid-print object exclusion).
+- **Temps & fans** — rotary dials for nozzle, bed, part fan, and exhaust with PLA/PETG presets and Aux fan controls.
+- **Canvas (4-lane AFC)** — live spool colors, tool mapping, tap-to-load, extrude/retract, unload, cut, and nozzle clean.
+- **Move & macros** — XY/Z jogging, live Z-offset, bed tramming, calibration checks, exhaust flap, and motors off.
+- **Local files** — browse and start prints stored on the printer with a confirmation prompt.
+- **Safe rollback** — switch back to Grumpyscreen anytime right from the **sys** tab.
 
-## Install on Elegoo CC2 (OpenCentauri COSMOS)
+## Install
 
-### Option A: Prebuilt Release Binary
-Download `cc2-te-ui-armv7-musl` from the [Releases](https://github.com/jshph/cc2-te-ui/releases) page, or build from source and run:
+Requires an Elegoo Centauri Carbon 2 running [OpenCentauri COSMOS](https://github.com/OpenCentauri).
 
 ```sh
-./deploy/install.sh <CC2_IP>
+./deploy/install.sh <PRINTER_IP>
 ```
 
-The installer:
-1. Places the static binary in persistent `/user-resource/cc2-te-ui/cc2-te-ui`.
-2. Installs `/etc/init.d/atomscreen` (backing up any existing init script to `.orig`).
-3. Sets `screen_ui = atomscreen` in `/etc/klipper/config/cosmos.conf` (an officially validated `config-manager` option) and restarts `/etc/init.d/gui-switcher`.
+Prebuilt binaries are also available on the [Releases](https://github.com/jshph/cc2-te-ui/releases) page.
 
-### Rollback to Grumpyscreen
-Tap **`sys` → `switch to grumpyscreen`** on the printer touchscreen, or run:
+To switch back to Grumpyscreen at any time, tap **sys → switch to grumpyscreen** on the printer or run:
 
 ```sh
-./deploy/install.sh <CC2_IP> --rollback
+./deploy/install.sh <PRINTER_IP> --rollback
 ```
 
-## Local Emulation & Building from Source
+## Preview on Desktop
+
+Try the interactive emulator on macOS or Linux without a printer:
 
 ```sh
-# 1. Interactive 2x desktop emulator (offline mock — keys 1-6 switch tabs, M cycles printing/idle/paused)
 cargo run --release
+```
 
-# 2. Interactive emulator connected to a live CC2 over LAN
-cargo run --release -- --host 192.168.10.123:80
+Press `1`–`6` to switch screens and `M` to cycle between printing, idle, and paused states. To connect the emulator to a live printer on your network:
 
-# 3. Headless PNG screenshot dump of all screens
-cargo run --release -- --dump-screenshots ./shots
-
-# 4. Cross-compile static ARMv7 musl binary for CC2 (uses rust-lld via .cargo/config.toml)
-rustup target add armv7-unknown-linux-musleabihf
-cargo build --release --no-default-features --features fbdev --target armv7-unknown-linux-musleabihf
+```sh
+cargo run --release -- --host <PRINTER_IP>:80
 ```
 
 ## License
 
-MIT. Embedded **Inter** font files are licensed under the SIL Open Font License 1.1.
+MIT. Uses the [Inter](https://rsms.me/inter/) typeface (SIL Open Font License 1.1).
