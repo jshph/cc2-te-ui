@@ -1,0 +1,43 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          tescreen
+# Required-Start:    $local_fs klipper moonraker
+# Required-Stop:     $local_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Description:       CC2 TE-UI - Local Teenage Engineering Framebuffer Touch UI
+### END INIT INFO
+
+EXEC=/user-resource/cc2-te-ui/cc2-te-ui
+PIDFILE=/var/run/gui.pid
+
+case "$1" in
+    start)
+        echo "Starting tescreen (local 127.0.0.1:80)..."
+        start-stop-daemon -S -b -m -p "$PIDFILE" -x "$EXEC" -- --host 127.0.0.1:80
+        ;;
+    stop)
+        echo "Stopping tescreen..."
+        start-stop-daemon -K -p "$PIDFILE" -R 10
+        rm -f "$PIDFILE"
+        ;;
+    restart|force-reload)
+        $0 stop
+        sleep 1
+        $0 start
+        ;;
+    status)
+        if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+            echo "tescreen is running (PID $(cat "$PIDFILE"))"
+        else
+            echo "tescreen is not running"
+            exit 1
+        fi
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}"
+        exit 1
+        ;;
+esac
+
+exit $?

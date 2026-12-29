@@ -1,0 +1,7 @@
+[target.armv7-unknown-linux-musleabihf]
+linker = "rust-lld"
+rustflags = [
+    "-C", "linker-flavor=ld.lld",
+    "-C", "target-feature=+crt-static",
+    "-C", "link-self-contained=yes",
+]

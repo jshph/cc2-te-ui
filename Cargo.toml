@@ -1,0 +1,25 @@
+[package]
+name = "cc2-te-ui"
+version = "0.1.0"
+edition = "2021"
+description = "Teenage Engineering inspired local framebuffer touch UI for Elegoo CC2 (OpenCentauri COSMOS)"
+
+[features]
+default = ["sim"]
+sim = ["dep:minifb", "dep:png"]
+fbdev = ["dep:libc"]
+
+[dependencies]
+fontdue = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+minifb = { version = "0.27", optional = true }
+png = { version = "0.17", optional = true }
+libc = { version = "0.2", optional = true }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
