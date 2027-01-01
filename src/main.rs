@@ -66,8 +66,10 @@ mod sim {
 
         let printing = PrinterState::mock_printing();
         let idle = PrinterState::mock_idle();
+        let preparing = PrinterState::mock_preparing();
+        let shutdown = PrinterState::mock_shutdown();
 
-        let shots: [(&str, Screen, &PrinterState); 7] = [
+        let shots: [(&str, Screen, &PrinterState); 9] = [
             ("01_home_printing.png", Screen::Home, &printing),
             ("02_home_idle.png", Screen::Home, &idle),
             ("03_temp_mixer.png", Screen::Temp, &printing),
@@ -75,6 +77,8 @@ mod sim {
             ("05_move_macros.png", Screen::Move, &printing),
             ("06_files_local.png", Screen::Files, &printing),
             ("07_sys_local.png", Screen::Sys, &printing),
+            ("08_home_preparing.png", Screen::Home, &preparing),
+            ("09_home_shutdown.png", Screen::Home, &shutdown),
         ];
 
         for (name, screen, st) in shots {
@@ -142,12 +146,14 @@ mod sim {
             if window.is_key_pressed(Key::Key6, minifb::KeyRepeat::No) { app.screen = Screen::Sys; }
 
             if tx.is_none() && window.is_key_pressed(Key::M, minifb::KeyRepeat::No) {
-                mock_idx = (mock_idx + 1) % 3;
+                mock_idx = (mock_idx + 1) % 5;
                 let mut st = state.lock().unwrap();
                 *st = match mock_idx {
                     0 => PrinterState::mock_printing(),
                     1 => PrinterState::mock_idle(),
-                    _ => PrinterState::mock_paused(),
+                    2 => PrinterState::mock_preparing(),
+                    3 => PrinterState::mock_paused(),
+                    _ => PrinterState::mock_shutdown(),
                 };
             }
 

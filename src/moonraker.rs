@@ -58,6 +58,8 @@ pub fn spawn_moonraker_worker(
                 let mut st = state_poll.lock().unwrap();
                 st.connected = false;
                 st.klippy_state = "offline".into();
+                st.klippy_message = "waiting for local moonraker".into();
+                st.phase = PrintPhase::Connecting;
             }
 
             // Refresh gcode file list & IP periodically
@@ -74,7 +76,7 @@ pub fn spawn_moonraker_worker(
     tx
 }
 
-const QUERY_PATH: &str = "/printer/objects/query?print_stats&virtual_sdcard&display_status&extruder&heater_bed&temperature_sensor%20chamber&fan&fan_generic%20aux_fan&fan_generic%20case_fan&led%20case&gcode_move&toolhead&webhooks&exclude_object&AFC&AFC_stepper%20CANVAS_1&AFC_stepper%20CANVAS_2&AFC_stepper%20CANVAS_3&AFC_stepper%20CANVAS_4";
+const QUERY_PATH: &str = "/printer/objects/query?print_stats&virtual_sdcard&display_status&idle_timeout&extruder&heater_bed&temperature_sensor%20chamber&fan&fan_generic%20aux_fan&fan_generic%20case_fan&led%20case&gcode_move&toolhead&webhooks&exclude_object&AFC&AFC_stepper%20CANVAS_1&AFC_stepper%20CANVAS_2&AFC_stepper%20CANVAS_3&AFC_stepper%20CANVAS_4";
 
 fn exec_cmd(host: &str, cmd: &PrinterCmd, state: &Arc<Mutex<PrinterState>>) {
     match cmd {
@@ -201,8 +203,27 @@ fn apply_status(st: &mut PrinterState, v: &Value) {
     if let Some(ks) = v.pointer("/webhooks/state").and_then(|x| x.as_str()) {
         st.klippy_state = ks.to_string();
     }
+    if let Some(km) = v.pointer("/webhooks/state_message").and_then(|x| x.as_str()) {
+        st.klippy_message = km.to_string();
+    }
+    if let Some(is) = v.pointer("/idle_timeout/state").and_then(|x| x.as_str()) {
+        st.idle_state = is.to_string();
+    }
+    if let Some(afc) = v.get("AFC") {
+        if let Some(cs) = afc.get("current_state").and_then(|x| x.as_str()) {
+            st.afc_state = cs.to_string();
+        }
+        st.afc_error = afc.get("error_state").and_then(|x| x.as_bool()).unwrap_or(false);
+        st.afc_message = afc
+            .pointer("/message/message")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+    }
+
+    let mut raw_print_state = "standby";
     if let Some(ps) = v.get("print_stats") {
-        let raw_state = ps.get("state").and_then(|x| x.as_str()).unwrap_or("standby");
+        raw_print_state = ps.get("state").and_then(|x| x.as_str()).unwrap_or("standby");
         st.filename = ps
             .get("filename")
             .and_then(|x| x.as_str())
@@ -220,38 +241,68 @@ fn apply_status(st: &mut PrinterState, v: &Value) {
             .pointer("/info/total_layer")
             .and_then(|x| x.as_u64())
             .unwrap_or(0) as u32;
+    }
 
-        let ext_target = v
-            .pointer("/extruder/target")
-            .and_then(|x| x.as_f64())
-            .unwrap_or(0.0) as f32;
-        let ext_temp = v
-            .pointer("/extruder/temperature")
-            .and_then(|x| x.as_f64())
-            .unwrap_or(0.0) as f32;
+    let ext_target = v
+        .pointer("/extruder/target")
+        .and_then(|x| x.as_f64())
+        .unwrap_or(0.0) as f32;
+    let bed_target = v
+        .pointer("/heater_bed/target")
+        .and_then(|x| x.as_f64())
+        .unwrap_or(0.0) as f32;
 
-        st.phase = match raw_state {
+    // 1. Host / Klipper health ALWAYS overrides print_stats.state!
+    st.phase = if st.klippy_state == "shutdown" || st.klippy_state == "error" {
+        st.pause_pending = false;
+        st.cancel_pending = false;
+        PrintPhase::Error
+    } else if st.klippy_state == "startup" {
+        st.pause_pending = false;
+        st.cancel_pending = false;
+        PrintPhase::Starting
+    } else {
+        // 2. Job / Macro state when Klipper is ready
+        match raw_print_state {
             "printing" => {
-                if st.print_duration_s < 1.0 && ext_target > 50.0 && ext_temp < ext_target - 8.0 {
-                    PrintPhase::Heating
+                if st.print_duration_s < 1.0 {
+                    PrintPhase::Preparing
                 } else {
                     PrintPhase::Printing
                 }
             }
-            "paused" => PrintPhase::Paused,
-            "complete" => PrintPhase::Complete,
-            "error" => PrintPhase::Error,
+            "paused" => {
+                st.pause_pending = false;
+                PrintPhase::Paused
+            }
+            "complete" => {
+                st.pause_pending = false;
+                st.cancel_pending = false;
+                PrintPhase::Complete
+            }
+            "cancelled" => {
+                st.pause_pending = false;
+                st.cancel_pending = false;
+                PrintPhase::Cancelled
+            }
+            "error" => {
+                st.pause_pending = false;
+                st.cancel_pending = false;
+                PrintPhase::Error
+            }
             _ => {
-                if st.klippy_state == "shutdown" || st.klippy_state == "error" {
-                    PrintPhase::Error
-                } else if ext_target > 50.0 && ext_temp < ext_target - 8.0 {
-                    PrintPhase::Heating
+                st.pause_pending = false;
+                st.cancel_pending = false;
+                if st.idle_state == "Printing" {
+                    PrintPhase::Busy
+                } else if ext_target > 1.0 || bed_target > 1.0 {
+                    PrintPhase::Preheating
                 } else {
                     PrintPhase::Standby
                 }
             }
-        };
-    }
+        }
+    };
 
     if let Some(p) = v.pointer("/virtual_sdcard/progress").and_then(|x| x.as_f64()) {
         st.progress = p as f32;

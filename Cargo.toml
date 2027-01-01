@@ -1,6 +1,6 @@
 [package]
 name = "cc2-te-ui"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Teenage Engineering inspired local framebuffer touch UI for Elegoo CC2 (OpenCentauri COSMOS)"
 

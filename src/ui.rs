@@ -56,6 +56,7 @@ pub enum Action {
     ToggleExhaust,
     FirmwareRestart,
     ConfirmModal,
+    AltModal,
     DismissModal,
     PauseResume,
     AdjustNozzle(i32),
@@ -85,6 +86,9 @@ pub struct Modal {
     pub confirm_label: String,
     pub accent: u32,
     pub on_confirm: Box<Action>,
+    pub alt_label: Option<String>,
+    pub alt_accent: u32,
+    pub on_alt: Option<Box<Action>>,
 }
 
 pub struct HitBox {
@@ -180,17 +184,36 @@ impl UiApp {
                     confirm_label: "stop now".into(),
                     accent: RED,
                     on_confirm: Box::new(Action::RunGcode("__ESTOP__".into(), "e-stop sent".into())),
+                    alt_label: None,
+                    alt_accent: RED,
+                    on_alt: None,
                 });
                 None
             }
             Action::PromptCancel => {
-                self.modal = Some(Modal {
-                    title: "cancel print".into(),
-                    body: format!("stop {}?", truncate(&state.filename, 28)),
-                    confirm_label: "cancel".into(),
-                    accent: RED,
-                    on_confirm: Box::new(Action::RunGcode("__CANCEL__".into(), "print cancelled".into())),
-                });
+                if state.phase == PrintPhase::Preparing {
+                    self.modal = Some(Modal {
+                        title: "cancel print".into(),
+                        body: "prep is running — queue cancel or abort now?".into(),
+                        confirm_label: "after prep".into(),
+                        accent: AMBER,
+                        on_confirm: Box::new(Action::RunGcode("__CANCEL__".into(), "cancel queued".into())),
+                        alt_label: Some("abort now".into()),
+                        alt_accent: RED,
+                        on_alt: Some(Box::new(Action::RunGcode("__ESTOP__".into(), "aborted (e-stop)".into()))),
+                    });
+                } else {
+                    self.modal = Some(Modal {
+                        title: "cancel print".into(),
+                        body: format!("stop {}?", truncate(&state.filename, 28)),
+                        confirm_label: "cancel".into(),
+                        accent: RED,
+                        on_confirm: Box::new(Action::RunGcode("__CANCEL__".into(), "cancelling…".into())),
+                        alt_label: None,
+                        alt_accent: RED,
+                        on_alt: None,
+                    });
+                }
                 None
             }
             Action::PromptPrint(file) => {
@@ -203,6 +226,9 @@ impl UiApp {
                         format!("__START__:{file}"),
                         "starting print".into(),
                     )),
+                    alt_label: None,
+                    alt_accent: ORANGE,
+                    on_alt: None,
                 });
                 None
             }
@@ -213,6 +239,9 @@ impl UiApp {
                     confirm_label: "switch".into(),
                     accent: AMBER,
                     on_confirm: Box::new(Action::RunGcode("__GRUMPY__".into(), "switching ui".into())),
+                    alt_label: None,
+                    alt_accent: AMBER,
+                    on_alt: None,
                 });
                 None
             }
@@ -223,6 +252,9 @@ impl UiApp {
                     confirm_label: "reboot".into(),
                     accent: RED,
                     on_confirm: Box::new(Action::RunGcode("__REBOOT__".into(), "rebooting".into())),
+                    alt_label: None,
+                    alt_accent: RED,
+                    on_alt: None,
                 });
                 None
             }
@@ -236,6 +268,9 @@ impl UiApp {
                         format!("EXCLUDE_OBJECT NAME={obj}"),
                         format!("excluded {}", truncate(&obj, 16)),
                     )),
+                    alt_label: None,
+                    alt_accent: AMBER,
+                    on_alt: None,
                 });
                 None
             }
@@ -293,14 +328,25 @@ impl UiApp {
                 }
                 None
             }
+            Action::AltModal => {
+                if let Some(m) = self.modal.take() {
+                    if let Some(alt) = m.on_alt {
+                        return self.apply_action(*alt, state);
+                    }
+                }
+                None
+            }
             Action::PauseResume => {
                 if state.phase == PrintPhase::Paused {
-                    state.phase = PrintPhase::Printing;
-                    toast("resuming");
+                    toast("resuming…");
                     Some(PrinterCmd::Resume)
                 } else {
-                    state.phase = PrintPhase::Paused;
-                    toast("pausing");
+                    state.pause_pending = true;
+                    if state.phase == PrintPhase::Preparing {
+                        toast("pause queued (after prep)");
+                    } else {
+                        toast("pausing…");
+                    }
                     Some(PrinterCmd::Pause)
                 }
             }
@@ -367,7 +413,7 @@ impl UiApp {
                     return Some(PrinterCmd::EmergencyStop);
                 }
                 if gc == "__CANCEL__" {
-                    state.phase = PrintPhase::Standby;
+                    state.cancel_pending = true;
                     return Some(PrinterCmd::Cancel);
                 }
                 if let Some(file) = gc.strip_prefix("__START__:") {
@@ -522,11 +568,19 @@ impl UiApp {
             ("connecting", AMBER)
         } else {
             match state.phase {
+                PrintPhase::Connecting => ("connecting", AMBER),
+                PrintPhase::Starting => ("starting", AMBER),
+                PrintPhase::Preparing => ("preparing", AMBER),
                 PrintPhase::Printing => ("printing", ORANGE),
-                PrintPhase::Heating => ("heating", AMBER),
                 PrintPhase::Paused => ("paused", AMBER),
                 PrintPhase::Complete => ("done", GREEN),
-                PrintPhase::Error => ("error", RED),
+                PrintPhase::Cancelled => ("cancelled", INK_DIM),
+                PrintPhase::Busy => ("busy", BLUE),
+                PrintPhase::Preheating => ("heating", ORANGE),
+                PrintPhase::Error => (
+                    if state.klippy_state == "shutdown" { "shutdown" } else { "error" },
+                    RED,
+                ),
                 PrintPhase::Standby => ("ready", GREEN),
             }
         };
@@ -635,12 +689,15 @@ impl UiApp {
     }
 
     fn draw_home(&mut self, c: &mut Canvas, f: &mut FontAtlas, state: &PrinterState) {
-        let is_active_job = matches!(
+        if matches!(
             state.phase,
-            PrintPhase::Printing | PrintPhase::Paused | PrintPhase::Heating
-        );
-
-        if is_active_job {
+            PrintPhase::Error | PrintPhase::Starting | PrintPhase::Connecting
+        ) {
+            self.draw_home_recovery(c, f, state);
+        } else if matches!(
+            state.phase,
+            PrintPhase::Preparing | PrintPhase::Printing | PrintPhase::Paused
+        ) {
             self.draw_home_printing(c, f, state);
         } else {
             self.draw_home_idle(c, f, state);
@@ -849,34 +906,122 @@ impl UiApp {
         // Full-width whisper-thin progress bar
         c.thin_bar_h(14, CONTENT_Y + 144, 338, 2, state.progress, ORANGE, HAIRLINE);
 
-        // Live Z-offset whisper readout
+        // Status / AFC / Z-offset whisper readout
+        let status_line = if state.afc_error && !state.afc_message.is_empty() {
+            (format!("canvas: {}", truncate(&state.afc_message, 42)), AMBER)
+        } else if state.phase == PrintPhase::Preparing && !state.display_message.is_empty() {
+            (truncate(&state.display_message, 48).to_ascii_lowercase(), AMBER)
+        } else if state.afc_state != "Idle" && !state.afc_state.is_empty() {
+            (format!("canvas: {}", state.afc_state.to_ascii_lowercase()), ORANGE)
+        } else {
+            (format!("z offset {:+.3} mm", state.z_offset), INK_MUTE)
+        };
         c.text(
             f,
             FontId::Regular,
             10,
             14,
             CONTENT_Y + 162,
-            INK_MUTE,
+            status_line.1,
             0.0,
-            &format!("z offset {:+.3} mm", state.z_offset),
+            &status_line.0,
         );
 
-        // Bottom floating tactile controls (clean hairline pills)
+        // Bottom 3 spacious floating tactile controls
         let by = CONTENT_Y + 186;
         let bh = 38;
-        let pause_lbl = if state.phase == PrintPhase::Paused { "resume" } else { "pause" };
+        let (pause_lbl, pause_col) = if state.phase == PrintPhase::Paused {
+            ("resume", GREEN)
+        } else if state.pause_pending {
+            ("pausing…", AMBER)
+        } else if state.phase == PrintPhase::Preparing {
+            ("pause after prep", AMBER)
+        } else {
+            ("pause", INK)
+        };
+        let cancel_lbl = if state.cancel_pending { "cancelling…" } else { "cancel" };
         self.key(
             c,
             f,
-            Rect::new(14, by, 86, bh),
+            Rect::new(14, by, 130, bh),
             pause_lbl,
-            if state.phase == PrintPhase::Paused { GREEN } else { INK },
+            pause_col,
             false,
             Action::PauseResume,
         );
-        self.key(c, f, Rect::new(108, by, 72, bh), "cancel", RED, false, Action::PromptCancel);
-        self.key(c, f, Rect::new(188, by, 78, bh), "tune", ORANGE, false, Action::ToggleTune);
-        self.key(c, f, Rect::new(274, by, 78, bh), "z +0.02", BLUE, false, Action::ZOffset(0.02));
+        self.key(c, f, Rect::new(152, by, 98, bh), cancel_lbl, RED, false, Action::PromptCancel);
+        self.key(c, f, Rect::new(258, by, 94, bh), "tune", ORANGE, false, Action::ToggleTune);
+    }
+
+    fn draw_home_recovery(&mut self, c: &mut Canvas, f: &mut FontAtlas, state: &PrinterState) {
+        let (title, accent) = match state.phase {
+            PrintPhase::Connecting => ("connecting to moonraker", AMBER),
+            PrintPhase::Starting => ("klipper starting", AMBER),
+            _ => (
+                if state.klippy_state == "shutdown" {
+                    "klipper shutdown"
+                } else {
+                    "klipper error"
+                },
+                RED,
+            ),
+        };
+
+        c.fill_circle(20.0, (CONTENT_Y + 24) as f32, 4.0, accent);
+        c.text(f, FontId::Medium, 16, 32, CONTENT_Y + 30, accent, 0.0, title);
+
+        // Wrap state_message cleanly across up to 4 lines
+        let msg = if state.klippy_message.is_empty() {
+            "printer halted — restart firmware to recover".to_string()
+        } else {
+            state.klippy_message.to_ascii_lowercase()
+        };
+        for (i, line) in wrap_text(&msg, 44).into_iter().take(4).enumerate() {
+            c.text(
+                f,
+                FontId::Regular,
+                11,
+                14,
+                CONTENT_Y + 62 + i as i32 * 18,
+                INK_DIM,
+                0.0,
+                &line,
+            );
+        }
+
+        if !state.filename.is_empty() {
+            c.text(
+                f,
+                FontId::Regular,
+                10,
+                14,
+                CONTENT_Y + 154,
+                INK_MUTE,
+                0.0,
+                &format!("last job: {}", truncate(&state.filename, 36)),
+            );
+        }
+
+        let by = CONTENT_Y + 186;
+        let bh = 38;
+        self.key(
+            c,
+            f,
+            Rect::new(14, by, 174, bh),
+            "firmware restart",
+            GREEN,
+            true,
+            Action::FirmwareRestart,
+        );
+        self.key(
+            c,
+            f,
+            Rect::new(196, by, 156, bh),
+            "restart klipper",
+            BLUE,
+            false,
+            Action::RestartKlipper,
+        );
     }
 
     fn draw_home_idle(&mut self, c: &mut Canvas, f: &mut FontAtlas, state: &PrinterState) {
@@ -910,16 +1055,6 @@ impl UiApp {
                 c.line_aa(x0, map_y(b0), x1, map_y(b1), BLUE);
                 c.line_aa(x0, map_y(n0), x1, map_y(n1), ORANGE);
             }
-        }
-
-        // Klipper error / shutdown recovery banner
-        let is_err = state.phase == PrintPhase::Error
-            || state.klippy_state == "shutdown"
-            || state.klippy_state == "error";
-        if is_err {
-            let br = Rect::new(14, CONTENT_Y + 186, 338, 38);
-            self.key(c, f, br, "klipper error · tap to firmware restart", RED, true, Action::FirmwareRestart);
-            return;
         }
 
         // Bottom 4 quick-action pills
@@ -1513,9 +1648,33 @@ impl UiApp {
         c.text_centered(f, FontId::Medium, 16, box_r.x + box_r.w / 2, box_r.y + 38, modal.accent, 0.0, &modal.title);
         c.text_centered(f, FontId::Regular, 12, box_r.x + box_r.w / 2, box_r.y + 72, INK, 0.0, &modal.body);
 
-        self.key(c, f, Rect::new(box_r.x + 18, box_r.y + 100, 154, 40), "back", INK_DIM, false, Action::DismissModal);
-        self.key(c, f, Rect::new(box_r.x + 188, box_r.y + 100, 154, 40), &modal.confirm_label, modal.accent, true, Action::ConfirmModal);
+        if let Some(ref alt_lbl) = modal.alt_label {
+            self.key(c, f, Rect::new(box_r.x + 14, box_r.y + 100, 96, 40), "back", INK_DIM, false, Action::DismissModal);
+            self.key(c, f, Rect::new(box_r.x + 118, box_r.y + 100, 110, 40), &modal.confirm_label, modal.accent, false, Action::ConfirmModal);
+            self.key(c, f, Rect::new(box_r.x + 236, box_r.y + 100, 110, 40), alt_lbl, modal.alt_accent, true, Action::AltModal);
+        } else {
+            self.key(c, f, Rect::new(box_r.x + 18, box_r.y + 100, 154, 40), "back", INK_DIM, false, Action::DismissModal);
+            self.key(c, f, Rect::new(box_r.x + 188, box_r.y + 100, 154, 40), &modal.confirm_label, modal.accent, true, Action::ConfirmModal);
+        }
     }
+}
+
+fn wrap_text(s: &str, max_chars: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    for word in s.split_whitespace() {
+        if !cur.is_empty() && cur.len() + 1 + word.len() > max_chars {
+            lines.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(word);
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
 }
 
 fn truncate(s: &str, max_chars: usize) -> String {

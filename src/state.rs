@@ -4,11 +4,16 @@ use std::collections::VecDeque;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrintPhase {
+    Connecting,
+    Starting,
     Standby,
-    Heating,
+    Preheating,
+    Busy,
+    Preparing,
     Printing,
     Paused,
     Complete,
+    Cancelled,
     Error,
 }
 
@@ -37,6 +42,8 @@ pub struct GcodeFile {
 pub struct PrinterState {
     pub connected: bool,
     pub klippy_state: String,
+    pub klippy_message: String,
+    pub idle_state: String,
     pub phase: PrintPhase,
     pub filename: String,
     pub display_message: String,
@@ -45,6 +52,9 @@ pub struct PrinterState {
     pub total_layer: u32,
     pub print_duration_s: f32,
     pub estimated_total_s: f32,
+
+    pub pause_pending: bool,
+    pub cancel_pending: bool,
 
     pub nozzle_temp: f32,
     pub nozzle_target: f32,
@@ -69,6 +79,9 @@ pub struct PrinterState {
     pub exclude_objects: Vec<String>,
     pub excluded_objects: Vec<String>,
 
+    pub afc_state: String,
+    pub afc_error: bool,
+    pub afc_message: String,
     pub active_lane: Option<u8>,
     pub lanes: [LaneState; 4],
     pub files: Vec<GcodeFile>,
@@ -92,14 +105,18 @@ impl PrinterState {
         Self {
             connected: false,
             klippy_state: "connecting".into(),
-            phase: PrintPhase::Standby,
+            klippy_message: "waiting for local moonraker".into(),
+            idle_state: "Idle".into(),
+            phase: PrintPhase::Connecting,
             filename: String::new(),
-            display_message: "LOCAL MOONRAKER 127.0.0.1".into(),
+            display_message: String::new(),
             progress: 0.0,
             current_layer: 0,
             total_layer: 0,
             print_duration_s: 0.0,
             estimated_total_s: 0.0,
+            pause_pending: false,
+            cancel_pending: false,
             nozzle_temp: 24.0,
             nozzle_target: 0.0,
             nozzle_power: 0.0,
@@ -119,12 +136,15 @@ impl PrinterState {
             exhaust_open: false,
             exclude_objects: Vec::new(),
             excluded_objects: Vec::new(),
+            afc_state: "Idle".into(),
+            afc_error: false,
+            afc_message: String::new(),
             active_lane: None,
             lanes: default_lanes(),
             files: Vec::new(),
             temp_history: VecDeque::with_capacity(120),
             brightness: 100,
-            local_ip: "OFFLINE / LOCAL".into(),
+            local_ip: "offline / local".into(),
             toast: None,
         }
     }
@@ -133,6 +153,8 @@ impl PrinterState {
         let mut s = Self::empty_disconnected();
         s.connected = true;
         s.klippy_state = "ready".into();
+        s.klippy_message = "Printer is ready".into();
+        s.idle_state = "Printing".into();
         s.phase = PrintPhase::Printing;
         s.filename = "ECC2_COSMOS_enclosure_bracket_v4.gcode".into();
         s.display_message = "Printing layer 64/148".into();
@@ -184,9 +206,10 @@ impl PrinterState {
     #[allow(dead_code)]
     pub fn mock_idle() -> Self {
         let mut s = Self::mock_printing();
+        s.idle_state = "Idle".into();
         s.phase = PrintPhase::Standby;
         s.filename.clear();
-        s.display_message = "READY // CANVAS C1 LOADED".into();
+        s.display_message.clear();
         s.progress = 0.0;
         s.current_layer = 0;
         s.total_layer = 0;
@@ -213,11 +236,37 @@ impl PrinterState {
     }
 
     #[allow(dead_code)]
+    pub fn mock_preparing() -> Self {
+        let mut s = Self::mock_printing();
+        s.phase = PrintPhase::Preparing;
+        s.progress = 0.01;
+        s.current_layer = 0;
+        s.print_duration_s = 0.0;
+        s.nozzle_temp = 178.4;
+        s.nozzle_target = 242.0;
+        s.bed_temp = 74.8;
+        s.bed_target = 75.0;
+        s.display_message = "Heating nozzle & probing bed mesh".into();
+        s
+    }
+
+    #[allow(dead_code)]
     pub fn mock_paused() -> Self {
         let mut s = Self::mock_printing();
         s.phase = PrintPhase::Paused;
-        s.display_message = "PAUSED // FILAMENT CHECK".into();
+        s.display_message = "Paused".into();
         s.part_fan = 0.0;
+        s
+    }
+
+    #[allow(dead_code)]
+    pub fn mock_shutdown() -> Self {
+        let mut s = Self::mock_paused();
+        s.klippy_state = "shutdown".into();
+        s.klippy_message = "Shutdown due to webhooks request. Once the underlying issue is corrected, use FIRMWARE_RESTART.".into();
+        s.phase = PrintPhase::Error;
+        s.nozzle_target = 0.0;
+        s.bed_target = 0.0;
         s
     }
 
